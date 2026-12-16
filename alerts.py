@@ -116,6 +116,23 @@ def evaluate(rows, rule):
         yield day, order, f"{day} {rule['id']} {rule['host']} {kind} {label}", why
 
 
+def use_color():
+    if not sys.stdout.isatty() or "NO_COLOR" in os.environ or os.getenv("TERM") == "dumb":
+        return False
+    if os.name != "nt":
+        return True
+
+    # Windows consoles need virtual terminal processing for ANSI styles.
+    import ctypes
+    import msvcrt
+    console = ctypes.windll.kernel32
+    handle = ctypes.c_void_p(msvcrt.get_osfhandle(sys.stdout.fileno()))
+    mode = ctypes.c_ulong()
+    if not console.GetConsoleMode(handle, ctypes.byref(mode)):
+        return False
+    return bool(console.SetConsoleMode(handle, mode.value | 0x0001 | 0x0004))
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("usage")
@@ -130,9 +147,11 @@ def main():
     except (OSError, ValueError, TypeError, KeyError, IndexError, ZeroDivisionError) as error:
         parser.error(str(error))
 
-    color = sys.stdout.isatty() and "NO_COLOR" not in os.environ and os.getenv("TERM") != "dumb"
+    color = use_color()
     for _, _, line, why in alerts:
-        print(f"\033[1;93m{line}\033[0m" if color else line)
+        if args.explain:
+            line = "ALERT: " + line
+        print(f"\033[1;31m{line}\033[0m" if color else line)
         if args.explain:
             print("  " + why)
 

@@ -1,3 +1,9 @@
+import ctypes
+import io
+import os
+from unittest.mock import Mock, patch
+
+import alerts
 import json
 import subprocess
 import sys
@@ -93,6 +99,53 @@ class MonitorTests(unittest.TestCase):
         lines = series(3, [70, 80, 80, 90], lookback_days=1)
         self.assertEqual([line[:10] for line in lines], ['2026-01-02', '2026-01-04'])
 
+    def test_terminal_red_and_reset(self):
+        for options in ([], ['--explain']):
+            plain = run(*options).stdout.splitlines()
+            output = io.StringIO()
+            output.isatty = lambda: True
+            args = ['alerts.py', str(ROOT/'disk_usage.csv'), str(ROOT/'rules.json'), *options]
+            with patch.object(sys, 'argv', args), patch.object(sys, 'stdout', output), \
+                    patch.object(alerts, 'use_color', return_value=True):
+                alerts.main()
+            expected = [line if line.startswith('  ') else f'\033[1;31m{line}\033[0m'
+                        for line in plain]
+            self.assertEqual(output.getvalue().splitlines(), expected)
+
+    def test_windows_console_mode(self):
+        api = Mock()
+        def get_mode(handle, mode):
+            mode._obj.value = 8
+            return 1
+        api.kernel32.GetConsoleMode.side_effect = get_mode
+        runtime = Mock()
+        runtime.get_osfhandle.return_value = 42
+        with patch.dict(os.environ, {'TERM':'xterm'}, clear=True), \
+                patch.dict(sys.modules, {'msvcrt':runtime}), \
+                patch.object(ctypes, 'windll', api, create=True), \
+                patch.object(sys, 'stdout', Mock()), patch.object(os, 'name', 'nt'):
+            self.assertTrue(alerts.use_color())
+            self.assertEqual(api.kernel32.SetConsoleMode.call_args.args[1], 13)
+            api.kernel32.SetConsoleMode.return_value = 0
+            self.assertFalse(alerts.use_color())
+
+    def test_file_redirection(self):
+        env = dict(os.environ, TERM='xterm')
+        env.pop('NO_COLOR', None)
+        for options in ([], ['--explain']):
+            with tempfile.TemporaryFile() as output:
+                subprocess.run([sys.executable, 'alerts.py', 'disk_usage.csv', 'rules.json', *options],
+                               cwd=ROOT, stdout=output, check=True,
+                               env=env)
+                output.seek(0)
+                data = output.read()
+                self.assertNotIn(b'\x1b', data)
+                self.assertEqual(data.count(b'ALERT: '), 4 if options else 0)
+
+    def test_silent_when_no_alert(self):
+        for options in ([], ['--explain']):
+            self.assertEqual(run(*options, rows='2026-01-01,db-prod-01,1,100,5\n').stdout, '')
+
     def test_example_and_explain(self):
         expected = ['2026-09-03 1 db-prod-01 utilization_pct >= 85%',
                     '2026-09-05 2 app-node-02 daily_growth_gb >= 40GB (2d)',
@@ -100,7 +153,7 @@ class MonitorTests(unittest.TestCase):
                     '2026-09-08 4 app-node-02 inode_divergence >= 25%']
         self.assertEqual(run().stdout.splitlines(), expected)
         detail = run('--explain').stdout.splitlines()
-        self.assertEqual(detail[::2], expected)
+        self.assertEqual(detail[::2], ['ALERT: ' + line for line in expected])
         for line, value in zip(detail[1::2], ['86.5%', '310', '32', '95']):
             self.assertIn(value, line)
 

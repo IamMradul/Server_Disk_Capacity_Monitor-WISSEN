@@ -1,6 +1,6 @@
 # Server Disk Capacity Monitor
 
-Use Python 3.8+ with the standard library. Unzip the project and run these commands from its folder.
+Replay daily server snapshots to find when disk or inode capacity first becomes a concern. The sample covers two hosts and produces four alerts. Python 3.8+ is the only requirement.
 
 ```sh
 python alerts.py disk_usage.csv rules.json
@@ -8,20 +8,25 @@ python alerts.py disk_usage.csv rules.json --explain
 python -m unittest -v
 ```
 
-The included sample extends the brief’s CSV and triggers all four rules. Alerts appear in bold yellow on ANSI terminals. Redirection, a dumb terminal or NO_COLOR gives plain text. Only --explain adds calculations. Warnings go to stderr.
+![Two sample graphs. Disk usage reaches 86.5% on September 3. The inode gap reaches 25 points on September 8.](sample-trends.png)
 
-## Decisions
+## Reading the alerts
 
-- Sort readings by date within each host. Warn and skip invalid rows. Discard every copy of a repeated host/date. Sort alerts by date, then numeric ID (2 before 10). Text IDs follow in alphabetical order.
-- **Utilization** fires at or above the limit. Rearm strictly below the limit minus hysteresis.
-- **Daily growth** fires once when the required consecutive increases reach the streak length. A smaller increase or missing day breaks the streak.
-- **Days to full** waits for N + 1 readings. Across the last N gaps, divide net GB growth by elapsed calendar days. For positive growth, compare remaining GB divided by that rate with the limit using exact fractions. Round up only for the parenthesized estimate. Rearm when the condition becomes false, including nonpositive growth.
-- **Inode divergence** needs a previous available reading below the gap limit and a current gap at or above it. The first reading alone cannot trigger it.
+Each JSON rule selects a host by name. The monitor sorts that host’s CSV readings by date and tracks each rule independently. Alerts appear by date, then numeric ID (2 before 10). Text IDs follow alphabetically.
 
-## AI use and verification
+| Rule | Trigger and reset | Sample result |
+| --- | --- | --- |
+| Utilization | Fire at or above the threshold. Reset strictly below threshold minus hysteresis. | Sep 3 · 86.5% exceeds 85%. Exactly 82% keeps the alert active. |
+| Daily growth | Fire once per streak. A missed date or smaller increase breaks it. | Sep 5 · 270 → 310 → 350 GB gives two consecutive 40 GB increases. |
+| Days to full | Wait for N + 1 readings. Divide net growth over N gaps by elapsed calendar days. Rearm when the forecast exceeds the limit or growth becomes nonpositive. | Sep 6 · Four gaps span five days. Compare the exact 3.125 days with 5. Round up only for display. |
+| Inode divergence | Fire when inode usage minus disk usage crosses from below the limit to at least the limit. Use the previous available reading. | Sep 8 · The gap rises from 24 to 25 percentage points. |
 
-I asked ChatGPT to review the brief and suggest a plan, then requested a two-file Python implementation, highlighted alerts, explanations and focused tests. PROMPTS.md records both requests.
+![Forecast alert in explanation mode. The server has 100 GB free and grows by 32 GB per day.](forecast-alert.png)
 
-The first implementation shortened the threshold 86.500000001% to 86.5% in the output. That made an earlier reading of 86.5% look eligible even though the decision was correct. The fix preserves decimal thresholds in labels. A regression test checks both the date and the printed threshold.
+Only `--explain` adds `ALERT: ` and the calculation. Supported terminals show bold red alerts. Files and pipes stay plain. Quiet days print nothing. Invalid rows and all copies of duplicate host/date pairs are skipped with warnings on stderr.
 
-All 16 command-line tests passed on Python 3.12.16. They cover boundaries, resets, gaps, bad data, ordering and explanations.
+## Verification and AI use
+
+**20 tests passed** on Linux with Python 3.12.16, covering boundaries, resets, missing dates, invalid rows, ordering and formatting. The Windows console test used a simulated API.
+
+I asked ChatGPT to plan the tool, implement and test the rules, then refine terminal output. [PROMPTS.md](PROMPTS.md) records those requests. The first version displayed 86.500000001% as 86.5%, making a lower reading look eligible. Preserving decimal labels fixed the discrepancy. A regression test checks the alert date and printed threshold.
