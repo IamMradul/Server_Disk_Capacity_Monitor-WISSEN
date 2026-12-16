@@ -158,5 +158,49 @@ class MonitorTests(unittest.TestCase):
             self.assertIn(value, line)
 
 
+
+class TraceTests(unittest.TestCase):
+    def trace(self, number, values, **changes):
+        rule = dict(RULES[number - 1], host='h', **changes)
+        rows = ''.join(f'2026-01-{day:02},h,{used},100,50\n'
+                       for day, used in enumerate(values, 1) if used is not None)
+        return run('--trace', 'h', rows=rows, rules=[rule]).stdout
+
+    def test_hysteresis_boundary(self):
+        out = self.trace(1, [85, 82, 81, 85])
+        self.assertIn('SUPPRESSED: 82% remains active until below 82%', out)
+        self.assertIn('RESET: 81% < 82%', out)
+        self.assertEqual(out.count('ALERT:'), 2)
+
+    def test_growth_streak_and_gap(self):
+        out = self.trace(2, [0, 10, 20, 30, None, 50, 55], min_delta_gb=10)
+        self.assertIn('streak 1/2', out)
+        self.assertIn('SUPPRESSED: Streak already triggered', out)
+        self.assertIn('RESET: 2 days between readings', out)
+        self.assertIn('BELOW: 5 GB < 10 GB', out)
+
+    def test_forecast_states(self):
+        out = self.trace(3, [40, 50, 60, 60, 61], lookback_days=1)
+        self.assertIn('WAITING: 1/2 readings', out)
+        self.assertIn('SUPPRESSED: Still within limit', out)
+        self.assertIn('RESET: Growth 0 GB/day', out)
+        self.assertIn('CLEAR: 39 days > 5 days', out)
+
+    def test_inode_crossing(self):
+        out = self.trace(4, [20, 25, 40, 25])
+        self.assertIn('no previous reading', out)
+        self.assertIn('SUPPRESSED: Previous gap 30', out)
+        self.assertIn('RESET: Gap 10 < 25', out)
+        self.assertEqual(out.count('ALERT:'), 1)
+
+    def test_host_filter_and_explain(self):
+        out = run('--trace', 'db-prod-01', '--explain').stdout
+        self.assertNotIn('app-node-02', out)
+        self.assertIn('865 / 1000', out)
+        lines = [s for s in out.splitlines() if not s.startswith('  ')]
+        self.assertEqual(len(lines), 10)
+        self.assertEqual([s.replace('ALERT: ', '').split()[1] for s in lines], ['1','3']*5)
+
+
 if __name__ == '__main__':
     unittest.main()

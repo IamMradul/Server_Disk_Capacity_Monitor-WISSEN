@@ -5,6 +5,7 @@ Replay daily server snapshots to find when disk or inode capacity first becomes 
 ```sh
 python alerts.py disk_usage.csv rules.json
 python alerts.py disk_usage.csv rules.json --explain
+python alerts.py disk_usage.csv rules.json --trace db-prod-01
 python -m unittest -v
 ```
 
@@ -23,10 +24,12 @@ Each JSON rule selects a host by name. The monitor sorts that host’s CSV readi
 
 ![Forecast alert in explanation mode. The server has 100 GB free and grows by 32 GB per day.](forecast-alert.png)
 
-Only `--explain` adds `ALERT: ` and the calculation. Supported terminals show bold red alerts. Files and pipes stay plain. Quiet days print nothing. Invalid rows and all copies of duplicate host/date pairs are skipped with warnings on stderr.
+**Why was there no alert?** `--trace HOST` shows every decision for that host. On Sep 4, disk usage is 88%. The Sep 3 alert is still active, so another alert is **SUPPRESSED**. Usage must fall below 82% to **RESET**. The forecast is **WAITING** for its fifth reading. Combine with `--explain` for calculations on fired alerts.
+
+Default output skips quiet days. Trace and explanation modes prefix fired alerts with `ALERT: `. Supported terminals highlight alerts in bold red. Files and pipes stay plain. Invalid rows and all copies of duplicate host/date pairs are skipped with warnings on stderr.
 
 ## Verification and AI use
 
-**20 tests passed** on Linux with Python 3.12.16, covering boundaries, resets, missing dates, invalid rows, ordering and formatting. The Windows console test used a simulated API.
+**25 tests passed** on Linux with Python 3.12.16, covering boundaries, resets, missing dates, invalid rows, ordering, tracing and formatting. The Windows console test used a simulated API.
 
-I asked ChatGPT to plan the tool, implement and test the rules, then refine terminal output. [PROMPTS.md](PROMPTS.md) records those requests. The first version displayed 86.500000001% as 86.5%, making a lower reading look eligible. Preserving decimal labels fixed the discrepancy. A regression test checks the alert date and printed threshold.
+I asked ChatGPT to plan the tool, implement and test the rules, then refine terminal output and explain suppressed alerts. [PROMPTS.md](PROMPTS.md) records those requests. The first version displayed 86.500000001% as 86.5%, making a lower reading look eligible. Preserving decimal labels fixed the discrepancy. A regression test checks the alert date and printed threshold.

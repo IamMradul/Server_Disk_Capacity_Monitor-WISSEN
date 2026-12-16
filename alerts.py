@@ -9,6 +9,14 @@ from collections import defaultdict
 from datetime import date
 from decimal import Decimal, InvalidOperation
 from fractions import Fraction
+from typing import NamedTuple
+
+
+class Decision(NamedTuple):
+    day: date
+    order: tuple
+    line: str
+    calculation: str = ""
 
 
 def read_usage(path):
@@ -52,6 +60,13 @@ def fmt(value):
 
 def evaluate(rows, rule):
     kind = rule["type"]
+    rid = str(rule["id"])
+    order = (0, int(rid)) if rid.isdecimal() else (1, rid)
+    name = f"{rid} {rule['host']} {kind}"
+
+    def quiet(day, status, reason):
+        return Decision(day, order, f"{day} {name} | {status}: {reason}")
+
     active = False
     streak = 0
     previous_gap = None
@@ -62,9 +77,16 @@ def evaluate(rows, rule):
         pct = used * 100 / total
         if kind == "utilization_pct":
             limit = rule["threshold_pct"]
-            if pct < Fraction(limit) - Fraction(rule["hysteresis_pct"]):
+            reset = Fraction(limit) - Fraction(rule["hysteresis_pct"])
+            if active and pct >= reset:
+                yield quiet(day, "SUPPRESSED", f"{fmt(pct)}% remains active until below {fmt(reset)}%")
+                continue
+            if pct < limit:
+                if active:
+                    yield quiet(day, "RESET", f"{fmt(pct)}% < {fmt(reset)}%")
+                else:
+                    yield quiet(day, "BELOW", f"{fmt(pct)}% < {fmt(limit)}%")
                 active = False
-            if active or pct < limit:
                 continue
             active = True
             label = f">= {fmt(limit)}%"
@@ -72,9 +94,23 @@ def evaluate(rows, rule):
 
         elif kind == "daily_growth_gb":
             delta, n = rule["min_delta_gb"], rule["streak_days"]
-            daily = i > 0 and (day - rows[i-1][0]).days == 1
-            streak = streak + 1 if daily and used - rows[i-1][1] >= delta else 0
+            if i == 0:
+                yield quiet(day, "WAITING", "Need a previous reading for daily growth")
+                continue
+            days = (day - rows[i-1][0]).days
+            change = used - rows[i-1][1]
+            if days != 1 or change < delta:
+                reason = (f"{days} days between readings, streak broken" if days != 1
+                          else f"{fmt(change)} GB < {fmt(delta)} GB")
+                yield quiet(day, "RESET" if streak else ("GAP" if days != 1 else "BELOW"), reason)
+                streak = 0
+                continue
+            streak += 1
             if streak != n:
+                if streak < n:
+                    yield quiet(day, "WAITING", f"{fmt(change)} GB growth, streak {streak}/{n}")
+                else:
+                    yield quiet(day, "SUPPRESSED", f"Streak already triggered on day {n}, now day {streak}")
                 continue
             label = f">= {fmt(delta)}GB ({n}d)"
             steps = []
@@ -86,17 +122,22 @@ def evaluate(rows, rule):
         elif kind == "days_to_full":
             n, limit = rule["lookback_days"], rule["max_days_left"]
             if i < n:
+                yield quiet(day, "WAITING", f"{i+1}/{n+1} readings for {n} gaps")
                 continue
             start, initial = rows[i-n][:2]
             span = (day - start).days
             rate = (used - initial) / span
-            if rate <= 0 or (total - used) / rate > limit:
+            left = (total - used) / rate if rate > 0 else None
+            if left is None or left > limit:
+                reason = (f"Growth {fmt(rate)} GB/day is not positive" if left is None
+                          else f"{fmt(left)} days > {fmt(limit)} days")
+                yield quiet(day, "RESET" if active else "CLEAR", reason)
                 active = False
                 continue
             if active:
+                yield quiet(day, "SUPPRESSED", f"Still within limit ({fmt(left)} <= {fmt(limit)} days)")
                 continue
             active = True
-            left = (total - used) / rate
             label = f"<= {fmt(limit)}d ({math.ceil(left)}d)"
             why = (f"({fmt(used)} - {fmt(initial)}) / {span} days = {fmt(rate)} GB/day, "
                    f"({fmt(total)} - {fmt(used)}) / {fmt(rate)} = {fmt(left)} days")
@@ -104,16 +145,22 @@ def evaluate(rows, rule):
         elif kind == "inode_divergence":
             limit = rule["min_gap_pct"]
             old, previous_gap = previous_gap, inode - pct
-            if old is None or not old < limit <= previous_gap:
+            if old is None:
+                yield quiet(day, "WAITING", f"Gap {fmt(previous_gap)} points, no previous reading")
+                continue
+            if previous_gap < limit:
+                yield quiet(day, "RESET" if old >= limit else "BELOW",
+                      f"Gap {fmt(previous_gap)} < {fmt(limit)} points")
+                continue
+            if old >= limit:
+                yield quiet(day, "SUPPRESSED", f"Previous gap {fmt(old)} already >= {fmt(limit)} points")
                 continue
             label = f">= {fmt(limit)}%"
             why = (f"Previous gap {fmt(old)} points, now {fmt(inode)}% - "
                    f"{fmt(pct)}% disk = {fmt(previous_gap)} points")
         else:
             raise ValueError(f"unknown rule type {kind}")
-        rid = str(rule["id"])
-        order = (0, int(rid)) if rid.isdecimal() else (1, rid)
-        yield day, order, f"{day} {rule['id']} {rule['host']} {kind} {label}", why
+        yield Decision(day, order, f"{day} {name} {label}", why)
 
 
 def use_color():
@@ -138,18 +185,33 @@ def main():
     parser.add_argument("usage")
     parser.add_argument("rules")
     parser.add_argument("--explain", action="store_true")
+    parser.add_argument("--trace", metavar="HOST", help="Show every rule decision for one host")
     args = parser.parse_args()
     try:
         hosts = read_usage(args.usage)
         with open(args.rules, encoding="utf-8-sig") as source:
             rules = json.load(source, parse_float=Decimal)
-        alerts = sorted(event for r in rules for event in evaluate(hosts[r["host"]], r))
+        events = []
+        if args.trace is not None:
+            rules = [r for r in rules if r["host"] == args.trace]
+            if not rules:
+                parser.error(f"No rules for {args.trace}")
+            if not hosts.get(args.trace):
+                parser.error(f"No valid readings for {args.trace}")
+        for rule in rules:
+            for event in evaluate(hosts[rule["host"]], rule):
+                if args.trace or event.calculation:
+                    events.append(event)
+        events.sort(key=lambda event: event[:2])
     except (OSError, ValueError, TypeError, KeyError, IndexError, ZeroDivisionError) as error:
         parser.error(str(error))
 
     color = use_color()
-    for _, _, line, why in alerts:
-        if args.explain:
+    for _, _, line, why in events:
+        if not why:
+            print(line)
+            continue
+        if args.explain or args.trace:
             line = "ALERT: " + line
         print(f"\033[1;31m{line}\033[0m" if color else line)
         if args.explain:

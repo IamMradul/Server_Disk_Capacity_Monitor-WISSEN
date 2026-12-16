@@ -26,3 +26,27 @@ The sample CSV covers only part of the illustrated output. Use a separate comple
 **Verification notes**
 
 The first 13 tests passed. A separate check exposed loss of threshold precision in the alert label. The final suite adds checks for that label, an unaffected host on a duplicate date and rearming a forecast after a flat day. All 16 passed.
+
+## 03 · Terminal formatting
+
+**Prompt 3**
+
+> Preserve the rule engine and default alert text. Render alert lines in bold red on compatible terminals, including Windows. In explanation mode only, prefix each alert with `ALERT: ` and reset the colour before printing its calculation. Keep redirected output free of colour codes and omit days without alerts. Update the README and tests, run the complete suite and report the results.
+
+**Verification notes**
+
+All 20 tests passed on Linux. A pseudo-terminal check confirmed the colour reset before each calculation. The Windows console calls were tested with mocks.
+
+## 04 · Alert suppression explanations
+
+**Prompt 4**
+
+> I want you to add a feature to my code :
+> Alert Suppression Explanation
+> This complements the explainable alerts feature.
+> Sometimes understanding why an alert **didn't fire** is equally important.
+
+
+**Implementation and verification**
+
+The optional `--trace HOST` view shows each rule decision for one host. It works with `--explain`. Five new tests cover the four rules, host filtering and combined output. All 25 tests passed.
